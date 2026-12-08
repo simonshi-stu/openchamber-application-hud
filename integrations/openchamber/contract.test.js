@@ -240,6 +240,92 @@ test('reportSubmitted requires an explicit human confirmation and is not a submi
   assert.ok(!payload.command.includes('submit'));
 });
 
+test('application ledger actions preserve the current binding and evidence gates', () => {
+  const binding = {
+    schemaVersion: 'application-copilot.application-binding.v1',
+    applicationId: 'application_fixture',
+    applicationKey: 'fixture-company\u0000fixture-batch\u0000fixture-job',
+    companyId: 'fixture-company',
+    positionId: 'fixture-position',
+    officialId: 'FIXTURE-JOB',
+    materialDigest: 'a'.repeat(64),
+    planDigest: 'b'.repeat(64),
+    sourceVersion: 'fixture-source-v1',
+    profileRevision: 3,
+    coreRevision: 8,
+    ledgerRevision: 2,
+  };
+  const report = buildCommandPayload({
+    directory: 'E:/demo',
+    command: COMMAND.recordApplicationSubmission,
+    input: {
+      applicationId: 'application_fixture',
+      binding,
+      expectedLedgerRevision: 2,
+      eventId: 'fixture-report-1',
+      reference: '  保留本人备注  ',
+      confirmedByUser: true,
+    },
+  });
+  assert.deepEqual(report.input.binding, binding);
+  assert.equal(report.input.expectedLedgerRevision, 2);
+  assert.equal(report.input.reference, '  保留本人备注  ');
+  assert.throws(
+    () => buildCommandPayload({
+      directory: 'E:/demo',
+      command: COMMAND.recordApplicationUnknown,
+      input: {
+        applicationId: 'application_fixture',
+        binding,
+        expectedLedgerRevision: 2,
+        eventId: 'fixture-unknown-1',
+        blockReason: '虚构阻塞',
+        confirmedByUser: false,
+      },
+    }),
+    (error) => error.code === 'CONFIRMATION_REQUIRED',
+  );
+  const verification = buildCommandPayload({
+    directory: 'E:/demo',
+    command: COMMAND.recordApplicationVerification,
+    input: {
+      applicationId: 'application_fixture',
+      binding,
+      expectedLedgerRevision: 2,
+      eventId: 'fixture-verify-1',
+      evidence: {
+        kind: 'official_receipt',
+        trustedOfficialObservation: true,
+        acknowledged: true,
+        sourceUrl: 'https://example.invalid/fixture/receipt',
+        ackId: 'FIXTURE-ACK',
+        evidenceText: '虚构回执',
+        sourceVersion: 'fixture-source-v1',
+        synthetic: true,
+      },
+      confirmedByUser: true,
+    },
+  });
+  assert.equal(verification.input.evidence.synthetic, true);
+  const state = normalizeState({
+    ledger: {
+      storage: 'ready',
+      revision: 2,
+      applications: [{
+        applicationId: 'application_fixture',
+        companyId: 'fixture-company',
+        positionId: 'fixture-position',
+        status: 'prepared_waiting_human_submit',
+        currentBinding: binding,
+      }],
+      actions: { recordSubmissionReport: true },
+    },
+  });
+  assert.equal(state.ledger.storage, 'ready');
+  assert.equal(state.ledger.application.currentBinding.planDigest, 'b'.repeat(64));
+  assert.equal(state.ledger.actions.recordSubmissionReport, true);
+});
+
 test('issue resolution is per item: answer, defer or explicit resolve', () => {
   assert.throws(
     () => buildCommandPayload({

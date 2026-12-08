@@ -13,6 +13,10 @@
 // reaches it only through host.serviceRequest(); it never sees the token.
 
 import http from 'node:http';
+import { createServiceHost } from '@openchamber/sdk';
+import { batchRunner } from './batch-runner.js';
+import { selectionPopup } from './selection-popup.js';
+import { BatchError } from '../batch.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -23,6 +27,10 @@ import {
   createToolRegistry,
   companyResultText,
   isPositionTerminal,
+  APPLICATION_LEDGER_SCHEMA_VERSION,
+  APPLICATION_LEDGER_STATUS,
+  createApplicationLedger,
+  ApplicationLedgerError,
   WorkflowError,
   ValidationError,
   ToolError,
@@ -314,6 +322,7 @@ function buildCapabilities() {
       'controlled_moka_research',
       'controlled_moka_fill_readback',
       'background_browser_operations',
+      'application_result_ledger',
     ],
     limitations: [
       'autoResearch=true：仅在本人点击后读取已保存的 Moka 官方页面并调用已授权检索模型；不是无人值守巡检。',
@@ -325,6 +334,7 @@ function buildCapabilities() {
       '页面读回以实际页面值优先；读回缺失或程序差异不会被模型空输出覆盖。',
       '仅验证 Moka 受控路径；不对其他招聘网站或全部 Moka 自定义控件作通用兼容承诺。',
       'stage4 为受控填写与读回连接层，不包含自动提交、自动撤回或真实账号操作。',
+      '申请结果台账只保存本人确认的本地报告和结构化证据；不会读取、代替或声称完成真实官网提交。',
     ],
     autoResearch: true,
     autoFill: true,
@@ -697,6 +707,63 @@ function buildApplication(company, positions, result, panelPositions) {
   };
 }
 
+function missingApplicationLedgerSnapshot() {
+  return {
+    schemaVersion: APPLICATION_LEDGER_SCHEMA_VERSION,
+    storage: 'missing',
+    revision: 0,
+    applications: [],
+    application: null,
+    error: null,
+  };
+}
+
+function applicationLedgerActions(application, storage) {
+  const writable = storage !== 'corrupt';
+  const status = application?.status || null;
+  return {
+    recordSubmissionReport: writable && status === APPLICATION_LEDGER_STATUS.PREPARED_WAITING_HUMAN_SUBMIT,
+    recordUnknownResult: writable && [
+      APPLICATION_LEDGER_STATUS.PREPARED_WAITING_HUMAN_SUBMIT,
+      APPLICATION_LEDGER_STATUS.SUBMITTED_REPORTED,
+    ].includes(status),
+    recordOfficialVerification: writable && status === APPLICATION_LEDGER_STATUS.SUBMITTED_REPORTED,
+    preparationLocked: [
+      APPLICATION_LEDGER_STATUS.SUBMITTED_REPORTED,
+      APPLICATION_LEDGER_STATUS.UNKNOWN,
+      APPLICATION_LEDGER_STATUS.OFFICIAL_VERIFIED,
+    ].includes(status),
+  };
+}
+
+function chooseApplicationLedgerApplication(applications, summary) {
+  if (!Array.isArray(applications) || applications.length === 0) return null;
+  const currentCompanyId = summary?.queue?.currentCompanyId || null;
+  const currentCompany = currentCompanyId
+    ? (summary.companies || []).find((company) => company.id === currentCompanyId)
+    : null;
+  const activePositionId = currentCompany?.activePositionId || null;
+  const scoped = applications.find((application) => (
+    application.companyId === currentCompanyId
+    && (!activePositionId || application.positionId === activePositionId)
+  ));
+  return scoped || applications[0];
+}
+
+async function buildApplicationLedgerSnapshot(ctx, layout, summary) {
+  const snapshot = layout.appExists
+    ? await ctx.applicationLedger.snapshot()
+    : missingApplicationLedgerSnapshot();
+  const applications = Array.isArray(snapshot.applications) ? snapshot.applications : [];
+  const application = chooseApplicationLedgerApplication(applications, summary);
+  return {
+    ...snapshot,
+    applications,
+    application,
+    actions: applicationLedgerActions(application, snapshot.storage),
+  };
+}
+
 function buildSearch(company, positions) {
   const evidence = company.noPositionsEvidence;
   let state = 'not_started';
@@ -805,6 +872,7 @@ async function buildState(ctx, { revision, summary = null, layout = null } = {})
   if (summary === null) {
     summary = effectiveLayout.privateExists ? await ctx.core.summary() : null;
   }
+  const applicationLedger = await buildApplicationLedgerSnapshot(ctx, effectiveLayout, summary);
   const modelDoc = await readModelsDocument(ctx);
   const modelSnapshot = modelsSnapshot(modelDoc.roles, ctx.mokaCredentials);
   const mokaState = ctx.moka ? await ctx.moka.getState() : null;
@@ -830,6 +898,7 @@ async function buildState(ctx, { revision, summary = null, layout = null } = {})
       issueDigest: null,
       facts: [],
       profileFacts: [],
+      ledger: applicationLedger,
       ...modelSnapshot,
       capabilities,
       moka: mokaState,
@@ -865,6 +934,7 @@ async function buildState(ctx, { revision, summary = null, layout = null } = {})
     issueDigest: mokaState?.issueDigest || null,
     facts,
     profileFacts: facts,
+    ledger: applicationLedger,
     ...modelSnapshot,
     capabilities,
     moka: mokaState,
@@ -1083,8 +1153,8 @@ function assertModelRoles(value) {
 function normalizeEnqueue(input) {
   assertOnlyKeys(input, ['url', 'link', 'companyName', 'batch', 'referralCode', 'referralCodes', 'source']);
   const rawUrl = input.url ?? input.link;
-  const url = requireString(rawUrl, '公司链接', { max: 2000 });
-  if (!safeHttpUrl(url)) {
+  const url = optionalString(rawUrl, '公司链接', { max: 2000 });
+  if ((!url && !input.companyName?.trim?.()) || (url && !safeHttpUrl(url))) {
     throw serviceError(400, 'INVALID_URL', '公司链接必须是可公开打开的 http(s) 地址，且不能包含账号密码。');
   }
   let name = optionalString(input.companyName, '公司名称', { max: 200 });
@@ -1135,11 +1205,11 @@ async function runEnqueue(ctx, input, deps) {
   const result = await deps.invoke(ctx, 'add_company', {
     name: input.name,
     batch: input.batch,
-    links: [{
+    links: input.url ? [{
       url: input.url,
       kind: 'apply',
       source: input.source || '本人手动加入任务池',
-    }],
+    }] : [],
     referralCandidates: input.codes.map((value) => ({
       value,
       source: input.source || '本人手动录入',
@@ -1322,6 +1392,193 @@ async function runReportSubmitted(ctx, input, deps) {
       note: '已记录本人提交回执；这不是官网核验，也不会自动重投。',
     },
     changed: true,
+  };
+}
+
+function normalizeLedgerBinding(value, field = 'binding') {
+  if (!isPlainObject(value)) {
+    throw serviceError(400, 'INVALID_LEDGER_BINDING', `${field} 必须是对象。`, { field });
+  }
+  return value;
+}
+
+function normalizeLedgerRevision(value) {
+  if (!Number.isInteger(value) || value < 0) {
+    throw serviceError(400, 'LEDGER_REVISION_REQUIRED', 'expectedLedgerRevision 必须是非负整数。');
+  }
+  return value;
+}
+
+function normalizeLedgerEventId(value, field = 'eventId') {
+  return requireString(value, field, { max: 300 });
+}
+
+function normalizeApplicationSubmission(input) {
+  assertOnlyKeys(input, [
+    'applicationId',
+    'binding',
+    'expectedLedgerRevision',
+    'eventId',
+    'reportedAt',
+    'reference',
+    'blockReason',
+    'confirmedByUser',
+  ]);
+  requireUserConfirmation(input, '记录申请本人已提交');
+  return {
+    applicationId: requireString(input.applicationId, 'applicationId', { max: 300 }),
+    binding: normalizeLedgerBinding(input.binding),
+    expectedLedgerRevision: normalizeLedgerRevision(input.expectedLedgerRevision),
+    eventId: normalizeLedgerEventId(input.eventId),
+    reportedAt: optionalString(input.reportedAt, 'reportedAt', { max: 80 }),
+    reference: optionalString(input.reference, 'reference', { max: 500, preserve: true }),
+    blockReason: optionalString(input.blockReason, 'blockReason', { max: 500, preserve: true }),
+  };
+}
+
+function normalizeApplicationUnknown(input) {
+  assertOnlyKeys(input, [
+    'applicationId',
+    'binding',
+    'expectedLedgerRevision',
+    'eventId',
+    'observedAt',
+    'blockReason',
+    'confirmedByUser',
+  ]);
+  requireUserConfirmation(input, '记录申请未知结果');
+  return {
+    applicationId: requireString(input.applicationId, 'applicationId', { max: 300 }),
+    binding: normalizeLedgerBinding(input.binding),
+    expectedLedgerRevision: normalizeLedgerRevision(input.expectedLedgerRevision),
+    eventId: normalizeLedgerEventId(input.eventId),
+    observedAt: optionalString(input.observedAt, 'observedAt', { max: 80 }),
+    blockReason: requireString(input.blockReason, 'blockReason', { max: 500, preserve: true }),
+  };
+}
+
+function normalizeOfficialReceiptEvidence(value) {
+  if (!isPlainObject(value)) {
+    throw serviceError(400, 'OFFICIAL_EVIDENCE_REQUIRED', 'evidence 必须是结构化对象。');
+  }
+  assertOnlyKeys(value, [
+    'kind',
+    'trustedOfficialObservation',
+    'acknowledged',
+    'sourceUrl',
+    'ackId',
+    'evidenceText',
+    'sourceVersion',
+    'verifiedAt',
+    'synthetic',
+  ], 'evidence');
+  return {
+    kind: requireString(value.kind, 'evidence.kind', { max: 60 }),
+    trustedOfficialObservation: value.trustedOfficialObservation,
+    acknowledged: value.acknowledged,
+    sourceUrl: requireString(value.sourceUrl, 'evidence.sourceUrl', { max: 2000 }),
+    ackId: optionalString(value.ackId, 'evidence.ackId', { max: 300 }),
+    evidenceText: requireString(value.evidenceText, 'evidence.evidenceText', { max: 4000, preserve: true }),
+    sourceVersion: requireString(value.sourceVersion, 'evidence.sourceVersion', { max: 500 }),
+    verifiedAt: optionalString(value.verifiedAt, 'evidence.verifiedAt', { max: 80 }),
+    synthetic: value.synthetic === true,
+  };
+}
+
+function normalizeApplicationVerification(input) {
+  assertOnlyKeys(input, [
+    'applicationId',
+    'binding',
+    'expectedLedgerRevision',
+    'eventId',
+    'evidence',
+    'confirmedByUser',
+  ]);
+  requireUserConfirmation(input, '记录申请官网回执');
+  return {
+    applicationId: requireString(input.applicationId, 'applicationId', { max: 300 }),
+    binding: normalizeLedgerBinding(input.binding),
+    expectedLedgerRevision: normalizeLedgerRevision(input.expectedLedgerRevision),
+    eventId: normalizeLedgerEventId(input.eventId),
+    evidence: normalizeOfficialReceiptEvidence(input.evidence),
+  };
+}
+
+async function ledgerApplicationForAction(ctx, applicationId) {
+  const snapshot = await ctx.applicationLedger.snapshot();
+  if (snapshot.storage === 'corrupt') {
+    throw serviceError(500, 'LEDGER_CORRUPT', snapshot.error?.message || '申请结果台账损坏；拒绝继续动作。');
+  }
+  const application = snapshot.applications.find((item) => item.applicationId === applicationId);
+  if (!application) {
+    throw serviceError(404, 'APPLICATION_NOT_FOUND', '申请结果台账记录不存在。');
+  }
+  return { snapshot, application };
+}
+
+async function publicLedgerActionResult(ctx, applicationId, mutation) {
+  const snapshot = await ctx.applicationLedger.snapshot();
+  if (snapshot.storage === 'corrupt') {
+    throw serviceError(500, 'LEDGER_CORRUPT', snapshot.error?.message || '申请结果台账损坏；拒绝继续动作。');
+  }
+  return {
+    duplicate: mutation.duplicate === true,
+    reason: mutation.reason || '',
+    ledgerRevision: snapshot.revision,
+    application: snapshot.applications.find((item) => item.applicationId === applicationId) || null,
+  };
+}
+
+async function runApplicationSubmission(ctx, input, deps) {
+  const { application } = await ledgerApplicationForAction(ctx, input.applicationId);
+  const mutation = await ctx.applicationLedger.recordUserSubmission({
+    applicationId: application.applicationId,
+    binding: input.binding,
+    expectedRevision: input.expectedLedgerRevision,
+    eventId: input.eventId,
+    reportedAt: input.reportedAt || deps.now(),
+    reference: input.reference,
+    blockReason: input.blockReason,
+    sourceVersion: application.currentBinding.sourceVersion,
+    now: deps.now(),
+  });
+  return {
+    result: await publicLedgerActionResult(ctx, input.applicationId, mutation),
+    changed: mutation.duplicate !== true,
+  };
+}
+
+async function runApplicationUnknown(ctx, input, deps) {
+  const { application } = await ledgerApplicationForAction(ctx, input.applicationId);
+  const mutation = await ctx.applicationLedger.recordUnknown({
+    applicationId: application.applicationId,
+    binding: input.binding,
+    expectedRevision: input.expectedLedgerRevision,
+    eventId: input.eventId,
+    observedAt: input.observedAt || deps.now(),
+    blockReason: input.blockReason,
+    sourceVersion: application.currentBinding.sourceVersion,
+    now: deps.now(),
+  });
+  return {
+    result: await publicLedgerActionResult(ctx, input.applicationId, mutation),
+    changed: mutation.duplicate !== true,
+  };
+}
+
+async function runApplicationVerification(ctx, input, deps) {
+  const { application } = await ledgerApplicationForAction(ctx, input.applicationId);
+  const mutation = await ctx.applicationLedger.recordOfficialVerification({
+    applicationId: application.applicationId,
+    binding: input.binding,
+    expectedRevision: input.expectedLedgerRevision,
+    eventId: input.eventId,
+    evidence: input.evidence,
+    now: deps.now(),
+  });
+  return {
+    result: await publicLedgerActionResult(ctx, input.applicationId, mutation),
+    changed: mutation.duplicate !== true,
   };
 }
 
@@ -2047,6 +2304,9 @@ defineCommand('user.prioritizeCompany', 'prioritizeCompany', normalizePrioritize
 defineCommand('user.confirmLogin', 'confirmLogin', normalizeConfirmLogin, runConfirmLogin);
 defineCommand('user.selectJobs', 'selectJobs', normalizeSelectJobs, runSelectJobs);
 defineCommand('user.reportSubmitted', 'reportSubmitted', normalizeReportSubmitted, runReportSubmitted);
+defineCommand('user.recordApplicationSubmission', 'recordApplicationSubmission', normalizeApplicationSubmission, runApplicationSubmission);
+defineCommand('user.recordApplicationUnknown', 'recordApplicationUnknown', normalizeApplicationUnknown, runApplicationUnknown);
+defineCommand('user.recordApplicationVerification', 'recordApplicationVerification', normalizeApplicationVerification, runApplicationVerification);
 defineCommand('user.reportHistoricalSubmission', 'reportHistoricalSubmission', normalizeHistoricalSubmission, runHistoricalSubmission);
 defineCommand('user.markReady', 'markReady', normalizeMarkReady, runMarkReady);
 defineCommand('user.deferCompany', 'deferCompany', normalizeDeferCompany, runDeferCompany);
@@ -2126,9 +2386,16 @@ function statusForErrorCode(code) {
     'ISSUE_RESOLVED',
     'RECOVERY_OBSERVATION_REQUIRED',
     'WRONG_COMPANY_STAGE',
+    'STALE_APPLICATION_BINDING',
+    'APPLICATION_RESULT_LOCKED',
+    'UNKNOWN_RESULT_LOCKED',
+    'ALREADY_REPORTED',
+    'NOT_READY_FOR_REPORT',
+    'UNTRUSTED_OFFICIAL_EVIDENCE',
   ].includes(code)) return 409;
   if (typeof code === 'string' && (code.startsWith('ILLEGAL_') || code.startsWith('USE_CURRENT_SCOPE'))) return 409;
-  if (code === 'CORRUPT_FILE' || code === 'CORRUPT_SERVICE_FILE' || code === 'UNSAFE_DATA_FILE') return 500;
+  if (code === 'CORRUPT_FILE' || code === 'CORRUPT_SERVICE_FILE' || code === 'UNSAFE_DATA_FILE'
+    || code === 'LEDGER_CORRUPT') return 500;
   if (code === 'PRIVATE_ROOT_MISSING' || code === 'PRIVATE_DIR_REQUIRED'
     || code === 'PRIVATE_DIR_TOO_BROAD' || code === 'PATH_TRAVERSAL'
     || code === 'PATH_SYMLINK' || code === 'PATH_NOT_DIRECTORY' || code === 'PATH_NOT_FILE'
@@ -2137,10 +2404,19 @@ function statusForErrorCode(code) {
 }
 
 function toHttpError(error) {
+  if (error instanceof BatchError) return new ServiceError(409, 'BATCH_CONFLICT', error.message);
   if (error instanceof ServiceError) return error;
   if (error instanceof ValidationError || error instanceof WorkflowError || error instanceof ToolError) {
     const code = typeof error.code === 'string' ? error.code : 'INVALID_INPUT';
     return new ServiceError(statusForErrorCode(code), code, error.message || '请求未通过校验。');
+  }
+  if (error instanceof ApplicationLedgerError) {
+    return new ServiceError(
+      statusForErrorCode(error.code),
+      error.code,
+      error.message || '申请结果台账动作未通过校验。',
+      error.details,
+    );
   }
   if (error && typeof error.code === 'string') {
     const status = statusForErrorCode(error.code);
@@ -2343,6 +2619,11 @@ export function createServiceServer(options = {}) {
         privateRoot,
         appRoot,
         runtimeDirectory: path.join(appRoot, 'runtime'),
+        applicationLedger: createApplicationLedger({
+          directory: path.join(appRoot, 'application-ledger'),
+          privateRoot,
+          now,
+        }),
         modelsFile: path.join(appRoot, 'models.json'),
         metaFile: path.join(appRoot, 'service-meta.json'),
         lockFile: path.join(appRoot, '.service.lock'),
@@ -2354,6 +2635,34 @@ export function createServiceServer(options = {}) {
         mokaCredentials: createMemoryCredentialStore(),
         moka: null,
       };
+      ctx.batchFile = path.join(appRoot, 'session-batches.json');
+      ctx.batch = batchRunner({
+        uuid: randomUUID, directory: projectPath,
+        sessions: options.batchSessions ?? createServiceHost({ env: process.env }).sessions,
+          popup: options.batchPopup ?? selectionPopup,
+          eligible: async (ids) => {
+            if (!Array.isArray(ids) || !ids.length || ids.length>100) throw new BatchError('每批需选择 1–100 家公司。');
+            const [summary,moka,ledger]=await Promise.all([ctx.core.summary(),ctx.moka.getState(),ctx.applicationLedger.snapshot()]);
+            if (summary.queue.status === 'running' || moka?.operation?.status === 'running')
+              throw new BatchError('请先暂停原顺序队列和正在运行的填表任务。');
+            if (ledger.storage === 'corrupt') throw new BatchError('申请台账异常，请先核对。');
+            const locked = new Set(ledger.applications.map(a => a.companyId));
+            const wanted=new Set(ids);
+            const pool=summary.companies.filter(c=>wanted.has(c.id) && c.status==='queued' && !c.selectedCount && !locked.has(c.id));
+            const details=await Promise.all(pool.map(c=>ctx.registry.invoke('get_company',{companyId:c.id})));
+            return details.filter(d=>!d.company.historicalSubmission && !d.positions.some(p=>['verified','submitted_reported'].includes(p.status))).map(d=>d.company);
+        },
+        transact: fn => enqueueProjectTask(ctx, async () => {
+          await validateProjectLayout(projectPath, { create:false });
+          const db = await readServiceJson(ctx, ctx.batchFile, { version:1, current:null, history:[], handled:[] });
+          if (db?.version !== 1 || !Array.isArray(db.history) || !Array.isArray(db.handled)) throw new BatchError('批次记录无法识别；未覆盖原文件。');
+          return fn(db, async value => {
+            await validateProjectLayout(projectPath, { create:true });
+            await acquireProjectLock(ctx);
+            await writeServiceJson(ctx, ctx.batchFile, value);
+          });
+        }),
+      });
       ctx.moka = createMokaWorkflow({
         projectPath,
         core,
@@ -2453,6 +2762,29 @@ export function createServiceServer(options = {}) {
     });
   }
 
+  async function assertLedgerPreparationAllowed(ctx, input) {
+    const snapshot = await ctx.applicationLedger.snapshot();
+    if (snapshot.storage === 'missing') return;
+    if (snapshot.storage === 'corrupt') {
+      throw serviceError(500, 'LEDGER_CORRUPT', snapshot.error?.message || '申请结果台账损坏；拒绝继续填写。');
+    }
+    const application = snapshot.applications.find((item) => (
+      item.companyId === input.companyId
+      && (item.positionId === input.jobId || item.officialId === input.jobId)
+    ));
+    if (application && [
+      APPLICATION_LEDGER_STATUS.SUBMITTED_REPORTED,
+      APPLICATION_LEDGER_STATUS.UNKNOWN,
+      APPLICATION_LEDGER_STATUS.OFFICIAL_VERIFIED,
+    ].includes(application.status)) {
+      throw serviceError(
+        409,
+        'APPLICATION_RESULT_LOCKED',
+        '该申请已有本人报告、未知结果或官网核验记录；禁止重放准备或填写路径。',
+      );
+    }
+  }
+
   async function runCommand(envelope) {
     const info = mapCommand(envelope.command);
     if (!info) {
@@ -2468,6 +2800,10 @@ export function createServiceServer(options = {}) {
       await validateProjectLayout(ctx.projectPath, { create: true });
       await acquireProjectLock(ctx);
       const current = await currentRevision(ctx);
+      if (['start', 'resume', 'resumeCompany', 'mokaPrepareFill', 'mokaRunFill'].includes(info.canonical)) {
+        const db = await readServiceJson(ctx, ctx.batchFile, null);
+        if (db?.current && !db.current.closed) throw new BatchError('并行批次尚未归档，不能同时启用顺序队列。');
+      }
       if (envelope.expectedRevision !== undefined && envelope.expectedRevision !== current.revision) {
         throw serviceError(
           409,
@@ -2475,6 +2811,9 @@ export function createServiceServer(options = {}) {
           '状态已被更新；请刷新后由本人重新核对，未覆盖新数据。',
           { currentRevision: current.revision },
         );
+      }
+      if (['mokaPrepareFill', 'mokaRunFill'].includes(info.canonical)) {
+        await assertLedgerPreparationAllowed(ctx, normalizedInput);
       }
       const outcome = await info.run(ctx, normalizedInput, {
         now,
@@ -2576,6 +2915,60 @@ export function createServiceServer(options = {}) {
         const state = requireString(body.state, 'state', { max: 40 });
         const result = await updateSessionInboxState(directory, body.messageIds, state);
         sendJson(res, 200, { ok: true, updated: result.updated });
+        return;
+      }
+
+      if (pathname === '/api/batch') {
+        assertMethod(req, 'POST');
+        assertNoQuery(url);
+        const body = await readJsonBody(req);
+        assertOnlyKeys(body, ['directory','op','input','id','confirmed'], '批次请求');
+        const ctx = await getContext(body.directory);
+        if (body.op === 'add') {
+          const names = body.input?.names;
+          if (!Array.isArray(names) || !names.length || names.length > 100 || names.some(n => typeof n !== 'string' || !n.trim() || n.length > 200))
+            throw new BatchError('每次可加入 1–100 个公司名称，每个不超过 200 字。');
+          await enqueueProjectTask(ctx, async () => {
+            await validateProjectLayout(ctx.projectPath, {create:true});
+            await acquireProjectLock(ctx);
+            for (const name of new Set(names.map(n=>n.trim()))) await ctx.registry.invoke('add_company', {name, links:[]});
+          });
+        } else if (body.op === 'connection') {
+          const sessionId = body.input?.sessionId;
+          if (typeof sessionId !== 'string' || !/^ses_[a-zA-Z0-9_-]{1,120}$/.test(sessionId))
+            throw new BatchError('缺少用于只读连接检查的会话 ID。');
+          const sessions = options.batchSessions ?? createServiceHost({ env: process.env }).sessions;
+          let connection;
+          try {
+            connection = {ok:true, ...(await sessions.status(sessionId))};
+          } catch (e) {
+            connection = {ok:false, code:/^[A-Z_]+$/.test(e?.code) ? e.code : 'HOST_UNAVAILABLE',
+              status:Number.isInteger(e?.status) ? e.status : 0,
+              callbackConfigured:!!process.env.OPENCHAMBER_HOST_CALLBACK_URL};
+          }
+          sendJson(res,200,{ok:true,connection});
+          return;
+        } else if (body.op === 'start') {
+          if (!isPlainObject(body.input)) throw new BatchError('缺少分工配置。');
+          if (body.input.workerDirectory) body.input.workerDirectory = await resolveProjectDirectory(body.input.workerDirectory, allowedRoots);
+          await ctx.batch.start(body.input);
+        } else if (body.op === 'attach') await ctx.batch.attach(body.id,body.input);
+        else if (body.op === 'annotate') await ctx.batch.annotate(body.id,body.input);
+        else if (body.op === 'remind') await ctx.batch.remind(body.id);
+        else if (body.op === 'watch') await ctx.batch.resumeWatch(true);
+        else if (body.op === 'refresh') await ctx.batch.refresh(body.id,body.input?.automatic===true);
+          else if (body.op === 'decide') await ctx.batch.decide(body.id,body.input);
+        else if (body.op === 'finish') await ctx.batch.finish(body.id, body.confirmed);
+        else if (body.op !== 'read') throw new BatchError('未知批次操作。');
+        if (body.op === 'read') await ctx.batch.resumeWatch();
+        const {current, handled, history} = await ctx.batch.read();
+        const defaults = await readServiceJson(ctx, path.join(ctx.appRoot,'batch-settings.json'), {});
+        const previous = body.op === 'read' && body.id ? history.find(r => r.id === body.id) : null;
+        sendJson(res, 200, { ok:true, current, handled, previous,
+          suggestedContext:typeof defaults?.context === 'string' ? defaults.context.slice(0,1200) : '',
+          suggestedDirectory:typeof defaults?.directory === 'string' ? defaults.directory : '',
+          suggestedModels:Array.isArray(defaults?.models) ? defaults.models.filter(x=>typeof x==='string' && x.length<=200).slice(0,30) : [],
+          history:history.map(r => ({id:r.id, created:r.created})) });
         return;
       }
 
@@ -2682,6 +3075,7 @@ export function createServiceServer(options = {}) {
     stopping = (async () => {
       removeSignals();
       const activeContexts = [...contexts.values()];
+      activeContexts.forEach(ctx => ctx.batch?.stop());
       await Promise.allSettled(activeContexts.map((ctx) => ctx.moka?.stop()));
       let closePromise = Promise.resolve();
       if (server) {

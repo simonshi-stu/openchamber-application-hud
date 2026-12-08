@@ -22,12 +22,13 @@ export const RUNTIME_FILES = Object.freeze([
   'integrations/openchamber/hud/index.html',
   'integrations/openchamber/hud/main.js',
   'integrations/openchamber/hud/styles.css',
+  'integrations/openchamber/service/selection-popup.vbs',
 ]);
 
 export const SERVICE_ENTRY = 'integrations/openchamber/service/main.js';
 export const PANEL_ENTRY = 'integrations/openchamber/panel/index.html';
 export const HUD_ENTRY = 'integrations/openchamber/hud/index.html';
-export const OPENCHAMBER_HOST_RANGE = '>=2.3.2';
+export const OPENCHAMBER_HOST_RANGE = '>=2.7.2';
 
 const FORBIDDEN_PREFIXES = Object.freeze([
   'private/',
@@ -170,11 +171,11 @@ function validateLeastPrivilege(manifest) {
     );
   }
   const requested = requestedGuestCapabilities(contributes);
-  const unexpected = requested.filter((capability) => !['prompt', 'service', 'sessions'].includes(capability));
+  const unexpected = requested.filter((capability) => !['prompt', 'service', 'sessions', 'sessionControl', 'transcript'].includes(capability));
   if (unexpected.length > 0) {
     throw new PublicationError(
       'OVERPRIVILEGED_CAPABILITIES',
-      `发布包声明了未批准能力：${unexpected.join(', ')}。只允许 prompt、sessions 和 service。`,
+      `发布包声明了任务流不需要的能力：${unexpected.join(', ')}。`,
     );
   }
   if (contributes.filesystem || contributes.origins || contributes.integration) {

@@ -1,4 +1,5 @@
 import { connectHost } from '@openchamber/sdk';
+import { mountBatch } from './batch-ui.js';
 import { applyHostReady, mountTabs, mountTextField } from '@openchamber/sdk/ui';
 import {
   COMMAND,
@@ -69,7 +70,7 @@ function start() {
     jobUi: new Map(),
     selectionUi: null,
     selectionNotice: '',
-    activeTab: 'pool',
+    activeTab: 'batch',
     commandBusy: false,
     queueDirty: false,
     profileDirty: false,
@@ -189,6 +190,40 @@ function start() {
     companyListSummary: document.querySelector('#company-list-summary'),
   };
 
+  const batch = mountBatch({host, state, reload: () => loadFromService()});
+  let pinned = null, hostDirectory = null;
+  const picker = document.querySelector('#scope-picker');
+  const scopeKey = 'application-company-pool-directory';
+  async function loadScopes() {
+    try {
+      const snapshot = await host.listProjects();
+      const seen = new Set(Array.from(picker.options,o=>o.value));
+      for (const p of snapshot.projects) if (p.directory && !seen.has(p.directory)) {
+        picker.add(new Option(p.name,p.directory)); seen.add(p.directory);
+      }
+    } catch { /* Following the open project still works without enumeration. */ }
+  }
+  picker.onfocus = loadScopes;
+  picker.onchange = () => {
+    pinned = picker.value || null;
+    const saved = pinned ? host.storage.set(scopeKey,pinned) : host.storage.delete(scopeKey);
+    void saved.catch(()=>{el.globalBanner.hidden=false;el.globalBanner.textContent='公司池已切换，但目录偏好未保存；下次需重新选择。';});
+    if ((pinned || hostDirectory) !== state.directory) changeDirectory(pinned || hostDirectory);
+  };
+  let restoringScope=false;
+  async function restoreScope() {
+    if (restoringScope) return;
+    restoringScope=true;
+    await loadScopes();
+    try {
+      const saved=await host.storage.get(scopeKey);
+      if (!pinned && typeof saved==='string' && Array.from(picker.options).some(o=>o.value===saved)) {
+        pinned=saved;picker.value=saved;
+      }
+    } catch { /* A missing preference must not prevent opening the panel. */ }
+    state.directoryInitialized=true;
+    changeDirectory(pinned || hostDirectory);
+  }
   const hostTimer = window.setTimeout(() => {
     if (state.hostReady) return;
     bootMessage.textContent = '未收到 OpenChamber 宿主响应，请在 OpenChamber 扩展中打开';
@@ -205,10 +240,10 @@ function start() {
       initUI();
     }
     updateProjectLabel();
-    const nextDirectory = typeof ctx.directory === 'string' && ctx.directory ? ctx.directory : null;
+    hostDirectory = typeof ctx.directory === 'string' && ctx.directory ? ctx.directory : null;
+    const nextDirectory = pinned || hostDirectory;
     if (!state.directoryInitialized) {
-      state.directoryInitialized = true;
-      changeDirectory(nextDirectory);
+      void restoreScope();
       return;
     }
     if (nextDirectory !== state.directory) {
@@ -217,8 +252,10 @@ function start() {
   });
 
   host.onDirectory((directory) => {
-    if (!state.hostReady || !state.directoryInitialized) return;
-    const next = typeof directory === 'string' && directory ? directory : null;
+    if (!state.hostReady) return;
+    hostDirectory = typeof directory === 'string' && directory ? directory : null;
+    if (!state.directoryInitialized) return;
+    const next = pinned || hostDirectory;
     if (next !== state.directory) changeDirectory(next);
   });
 
@@ -241,7 +278,7 @@ function start() {
     });
 
     state.queueHandles.url = mountTextField(document.querySelector('#field-queue-url'), {
-      label: '公司链接',
+      label: '公司链接（有公司名称时可留空）',
       value: '',
       placeholder: 'https://careers.example.invalid/jobs',
       helper: '仅接受 http(s) 链接；不自动打开、不自动登录。',
@@ -498,7 +535,8 @@ function start() {
       : 0;
     const factCount = state.workbench ? state.workbench.facts.length : 0;
     return [
-      { id: 'pool', label: '任务池', count: issueCount || undefined },
+      { id: 'batch', label: '并行办理' },
+      { id: 'pool', label: '公司明细', count: issueCount || undefined },
       { id: 'profile', label: '个人资料', count: factCount || undefined },
       { id: 'models', label: '角色模型' },
     ];
@@ -506,6 +544,7 @@ function start() {
 
   function switchTab() {
     const map = {
+      batch: document.querySelector('#view-batch'),
       pool: document.querySelector('#view-pool'),
       profile: document.querySelector('#view-profile'),
       models: document.querySelector('#view-models'),
@@ -654,6 +693,7 @@ function start() {
     state.directory = nextDirectory;
     state.loadError = null;
     state.workbench = null;
+    batch.reset();
     state.capabilities = null;
     state.modelCapability = null;
     state.revision = null;
@@ -835,6 +875,7 @@ function start() {
   function applyServiceState(revision, workbench) {
     state.revision = revision;
     state.workbench = workbench;
+    batch.sync();
     state.loadStatus = 'ready';
     state.loadError = null;
     const companies = workbench.companies;

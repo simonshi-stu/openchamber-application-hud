@@ -81,6 +81,8 @@
  *   facts: [{ id, section, coreSection?, entityId?, label, rawText,
  *             confirmedText?, confirmed: boolean, source?, sensitive?,
  *             version?, updatedAt? }]
+ *   ledger?: { storage: 'missing'|'ready'|'corrupt', revision?: number,
+ *              application?: object, applications?: object[], actions?: object }
  * }
  *
  * `section` values include `project_content` and
@@ -97,7 +99,8 @@
  * Commands
  * --------
  * The panel sends only user.* commands listed in UI_COMMANDS. In addition to
- * enqueue/start/pause/resume/prioritizeCompany/selectJobs/reportSubmitted, the panel records
+ * enqueue/start/pause/resume/prioritizeCompany/selectJobs/reportSubmitted and the separate
+ * application-ledger report/unknown/official-verification actions, the panel records
  * human receipts with confirmLogin and markReady, holds with deferCompany /
  * resumeCompany / skipCompany / skipJob, manual evidence with recordCandidates
  * / recordNoPositions, issue answers with resolveIssue (answer/defer/resolve),
@@ -142,6 +145,9 @@ export const COMMAND = Object.freeze({
   confirmLogin: 'user.confirmLogin',
   selectJobs: 'user.selectJobs',
   reportSubmitted: 'user.reportSubmitted',
+  recordApplicationSubmission: 'user.recordApplicationSubmission',
+  recordApplicationUnknown: 'user.recordApplicationUnknown',
+  recordApplicationVerification: 'user.recordApplicationVerification',
   reportHistoricalSubmission: 'user.reportHistoricalSubmission',
   markReady: 'user.markReady',
   deferCompany: 'user.deferCompany',
@@ -584,7 +590,7 @@ export function validateCommandInput(command, input) {
   switch (command) {
     case COMMAND.enqueue:
       return {
-        url: requireHttpUrl(input.url, '公司链接'),
+        url: !input.url && input.companyName?.trim?.() ? '' : requireHttpUrl(input.url, '公司链接'),
         referralCode: optionalString(input.referralCode, '内推码', 200),
         companyName: optionalString(input.companyName, '公司名称', 200),
         source: optionalString(input.source, '来源说明', 500),
@@ -641,6 +647,12 @@ export function validateCommandInput(command, input) {
         note: optionalString(input.note, '提交备注', 1000),
       };
     }
+    case COMMAND.recordApplicationSubmission:
+      return validateApplicationSubmissionInput(input);
+    case COMMAND.recordApplicationUnknown:
+      return validateApplicationUnknownInput(input);
+    case COMMAND.recordApplicationVerification:
+      return validateApplicationVerificationInput(input);
     case COMMAND.reportHistoricalSubmission:
       return {
         companyId: requireString(input.companyId, 'companyId', { max: 128 }),
@@ -790,6 +802,145 @@ function requireMokaAuthorization(input, fields) {
     throw new ContractError('MODEL_SEND_NOT_AUTHORIZED', '请先勾选本次模型发送授权；未授权不会发起任何模型请求。');
   }
   return { ...fields, sendAuthorized: true };
+}
+
+function validateApplicationSubmissionInput(input) {
+  const result = validateApplicationLedgerBase(input, [
+    'reportedAt',
+    'reference',
+    'blockReason',
+  ]);
+  if (input.reportedAt !== undefined && input.reportedAt !== null && input.reportedAt !== '') {
+    result.reportedAt = requireCheckedAt(input.reportedAt, 'reportedAt');
+  }
+  result.reference = optionalString(input.reference, 'reference', 500, true);
+  result.blockReason = optionalString(input.blockReason, 'blockReason', 500, true);
+  return result;
+}
+
+function validateApplicationUnknownInput(input) {
+  const result = validateApplicationLedgerBase(input, ['observedAt', 'blockReason']);
+  if (input.observedAt !== undefined && input.observedAt !== null && input.observedAt !== '') {
+    result.observedAt = requireCheckedAt(input.observedAt, 'observedAt');
+  }
+  result.blockReason = requireString(input.blockReason, 'blockReason', { max: 500, preserve: true });
+  return result;
+}
+
+function validateApplicationVerificationInput(input) {
+  const result = validateApplicationLedgerBase(input, ['evidence']);
+  result.evidence = validateOfficialReceiptEvidence(input.evidence);
+  return result;
+}
+
+function validateApplicationLedgerBase(input, extraKeys) {
+  if (!isRecord(input)) throw new ContractError('INVALID_INPUT', '申请结果台账动作参数必须是对象。');
+  const allowed = new Set([
+    'applicationId',
+    'binding',
+    'expectedLedgerRevision',
+    'eventId',
+    'confirmedByUser',
+    ...extraKeys,
+  ]);
+  for (const key of Object.keys(input)) {
+    if (!allowed.has(key)) throw new ContractError('UNKNOWN_FIELD', `台账动作包含未支持字段：${key}。`);
+  }
+  return {
+    applicationId: requireString(input.applicationId, 'applicationId', { max: 300 }),
+    binding: validateApplicationBinding(input.binding),
+    expectedLedgerRevision: requireRevision(input.expectedLedgerRevision),
+    eventId: requireString(input.eventId, 'eventId', { max: 300 }),
+    confirmedByUser: requireUserConfirmation(input, '申请结果台账动作'),
+  };
+}
+
+function validateApplicationBinding(raw) {
+  if (!isRecord(raw)) throw new ContractError('INVALID_LEDGER_BINDING', 'binding 必须是对象。');
+  const allowed = new Set([
+    'schemaVersion',
+    'applicationId',
+    'applicationKey',
+    'companyId',
+    'positionId',
+    'officialId',
+    'materialDigest',
+    'planDigest',
+    'sourceVersion',
+    'profileRevision',
+    'coreRevision',
+    'ledgerRevision',
+  ]);
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) throw new ContractError('UNKNOWN_FIELD', `binding 包含未支持字段：${key}。`);
+  }
+  const result = {
+    schemaVersion: requireString(raw.schemaVersion, 'binding.schemaVersion', { max: 100 }),
+    applicationId: requireString(raw.applicationId, 'binding.applicationId', { max: 300 }),
+    applicationKey: requireString(raw.applicationKey, 'binding.applicationKey', { max: 1000, preserve: true }),
+    companyId: requireString(raw.companyId, 'binding.companyId', { max: 300 }),
+    positionId: requireString(raw.positionId, 'binding.positionId', { max: 300 }),
+    officialId: requireString(raw.officialId, 'binding.officialId', { max: 300 }),
+    materialDigest: requireDigest(raw.materialDigest, 'binding.materialDigest'),
+    planDigest: requireDigest(raw.planDigest, 'binding.planDigest'),
+    sourceVersion: requireString(raw.sourceVersion, 'binding.sourceVersion', { max: 500, preserve: true }),
+    profileRevision: requireNonNegativeInteger(raw.profileRevision, 'binding.profileRevision'),
+    coreRevision: requireNonNegativeInteger(raw.coreRevision, 'binding.coreRevision'),
+  };
+  if (raw.ledgerRevision !== undefined && raw.ledgerRevision !== null) {
+    result.ledgerRevision = requireRevision(raw.ledgerRevision);
+  }
+  return result;
+}
+
+function validateOfficialReceiptEvidence(raw) {
+  if (!isRecord(raw)) throw new ContractError('OFFICIAL_EVIDENCE_REQUIRED', 'evidence 必须是结构化对象。');
+  const allowed = new Set([
+    'kind',
+    'trustedOfficialObservation',
+    'acknowledged',
+    'sourceUrl',
+    'ackId',
+    'evidenceText',
+    'sourceVersion',
+    'verifiedAt',
+    'synthetic',
+  ]);
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) throw new ContractError('UNKNOWN_FIELD', `evidence 包含未支持字段：${key}。`);
+  }
+  if (typeof raw.trustedOfficialObservation !== 'boolean' || typeof raw.acknowledged !== 'boolean') {
+    throw new ContractError('INVALID_FIELD', 'evidence 必须明确提供可信官网观测和 acknowledged 布尔值。');
+  }
+  const result = {
+    kind: requireString(raw.kind, 'evidence.kind', { max: 60 }),
+    trustedOfficialObservation: raw.trustedOfficialObservation,
+    acknowledged: raw.acknowledged,
+    sourceUrl: requireHttpUrl(raw.sourceUrl, 'evidence.sourceUrl'),
+    ackId: optionalString(raw.ackId, 'evidence.ackId', 300),
+    evidenceText: requireString(raw.evidenceText, 'evidence.evidenceText', { max: 4000, preserve: true }),
+    sourceVersion: requireString(raw.sourceVersion, 'evidence.sourceVersion', { max: 500, preserve: true }),
+    synthetic: raw.synthetic === true,
+  };
+  if (raw.verifiedAt !== undefined && raw.verifiedAt !== null && raw.verifiedAt !== '') {
+    result.verifiedAt = requireCheckedAt(raw.verifiedAt, 'evidence.verifiedAt');
+  }
+  return result;
+}
+
+function requireDigest(value, field) {
+  const text = requireString(value, field, { max: 64 });
+  if (!/^[a-f0-9]{64}$/.test(text)) {
+    throw new ContractError('INVALID_FIELD', `${field} 必须是 64 位十六进制摘要。`);
+  }
+  return text;
+}
+
+function requireNonNegativeInteger(value, field) {
+  if (!Number.isInteger(value) || value < 0) {
+    throw new ContractError('INVALID_FIELD', `${field} 必须是非负整数。`);
+  }
+  return value;
 }
 
 function requireUserConfirmation(input, operation) {
@@ -1136,7 +1287,83 @@ export function normalizeState(raw) {
     issueDigest: normalizeDigest(raw.issueDigest),
     models: normalizeModels(raw.models),
     facts: Array.isArray(raw.facts) ? raw.facts.filter(isRecord).map(normalizeFact) : [],
+    ledger: normalizeApplicationLedger(raw.ledger),
     moka: normalizeMokaState(raw.moka),
+  };
+}
+
+function normalizeApplicationLedger(raw) {
+  if (!isRecord(raw)) return null;
+  const storage = ['missing', 'ready', 'corrupt'].includes(raw.storage) ? raw.storage : 'corrupt';
+  const applications = Array.isArray(raw.applications)
+    ? raw.applications.filter(isRecord).slice(0, 20000).map(normalizeLedgerApplication)
+    : [];
+  const selected = isRecord(raw.application)
+    ? normalizeLedgerApplication(raw.application)
+    : applications[0] || null;
+  return {
+    schemaVersion: optionalString(raw.schemaVersion, 'ledger.schemaVersion', 120),
+    storage,
+    revision: Number.isInteger(raw.revision) && raw.revision >= 0 ? raw.revision : null,
+    applications,
+    application: selected,
+    error: isRecord(raw.error)
+      ? {
+        code: optionalString(raw.error.code, 'ledger.error.code', 100),
+        message: optionalString(raw.error.message, 'ledger.error.message', 500, true),
+      }
+      : null,
+    actions: normalizeLedgerActions(raw.actions),
+  };
+}
+
+function normalizeLedgerApplication(raw) {
+  return {
+    applicationId: optionalString(raw.applicationId, 'ledger.applicationId', 300),
+    applicationKey: optionalString(raw.applicationKey, 'ledger.applicationKey', 1000, true),
+    companyIdentityKey: optionalString(raw.companyIdentityKey, 'ledger.companyIdentityKey', 500, true),
+    companyId: optionalString(raw.companyId, 'ledger.companyId', 300),
+    companyBatch: optionalString(raw.companyBatch, 'ledger.companyBatch', 200, true),
+    positionId: optionalString(raw.positionId, 'ledger.positionId', 300),
+    officialId: optionalString(raw.officialId, 'ledger.officialId', 300, true),
+    status: optionalString(raw.status, 'ledger.status', 80),
+    statusLabel: optionalString(raw.statusLabel, 'ledger.statusLabel', 200, true),
+    preparedAt: optionalString(raw.preparedAt, 'ledger.preparedAt', 80),
+    preparation: isRecord(raw.preparation) ? raw.preparation : null,
+    currentBinding: isRecord(raw.currentBinding) ? normalizeLedgerBindingSnapshot(raw.currentBinding) : null,
+    submissionReport: isRecord(raw.submissionReport) ? raw.submissionReport : null,
+    verification: isRecord(raw.verification) ? raw.verification : null,
+    lastEvidence: isRecord(raw.lastEvidence) ? raw.lastEvidence : null,
+    history: Array.isArray(raw.history) ? raw.history.filter(isRecord).slice(0, 200) : [],
+    createdAt: optionalString(raw.createdAt, 'ledger.createdAt', 80),
+    updatedAt: optionalString(raw.updatedAt, 'ledger.updatedAt', 80),
+  };
+}
+
+function normalizeLedgerBindingSnapshot(raw) {
+  return {
+    schemaVersion: optionalString(raw.schemaVersion, 'ledger.binding.schemaVersion', 120),
+    applicationId: optionalString(raw.applicationId, 'ledger.binding.applicationId', 300),
+    applicationKey: optionalString(raw.applicationKey, 'ledger.binding.applicationKey', 1000, true),
+    companyId: optionalString(raw.companyId, 'ledger.binding.companyId', 300),
+    positionId: optionalString(raw.positionId, 'ledger.binding.positionId', 300),
+    officialId: optionalString(raw.officialId, 'ledger.binding.officialId', 300, true),
+    materialDigest: optionalString(raw.materialDigest, 'ledger.binding.materialDigest', 64),
+    planDigest: optionalString(raw.planDigest, 'ledger.binding.planDigest', 64),
+    sourceVersion: optionalString(raw.sourceVersion, 'ledger.binding.sourceVersion', 500, true),
+    profileRevision: Number.isInteger(raw.profileRevision) ? raw.profileRevision : 0,
+    coreRevision: Number.isInteger(raw.coreRevision) ? raw.coreRevision : 0,
+    ...(Number.isInteger(raw.ledgerRevision) ? { ledgerRevision: raw.ledgerRevision } : {}),
+  };
+}
+
+function normalizeLedgerActions(raw) {
+  const value = isRecord(raw) ? raw : {};
+  return {
+    recordSubmissionReport: value.recordSubmissionReport === true,
+    recordUnknownResult: value.recordUnknownResult === true,
+    recordOfficialVerification: value.recordOfficialVerification === true,
+    preparationLocked: value.preparationLocked === true,
   };
 }
 

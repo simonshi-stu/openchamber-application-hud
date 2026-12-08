@@ -14,8 +14,8 @@ const ROOT_URL = new URL('../', import.meta.url);
 
 test('OpenChamber manifest pins the SDK and host versions', async () => {
   const packageJson = JSON.parse(await readFile(new URL('package.json', ROOT_URL), 'utf8'));
-  assert.equal(packageJson.devDependencies['@openchamber/sdk'], '2.3.2');
-  assert.equal(packageJson.openchamber.engines.openchamber, '>=2.3.2');
+  assert.equal(packageJson.devDependencies['@openchamber/sdk'], '2.7.2');
+  assert.equal(packageJson.openchamber.engines.openchamber, '>=2.7.2');
   assert.equal(packageJson.openchamber.contributes.service.entry, 'integrations/openchamber/service/main.js');
   assert.equal(packageJson.type, 'module');
 });

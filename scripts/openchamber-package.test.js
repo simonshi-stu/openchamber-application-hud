@@ -25,10 +25,10 @@ function fixtureManifest(version = '9.9.9') {
     private: true,
     type: 'module',
     scripts: { test: 'echo do-not-ship' },
-    devDependencies: { '@openchamber/sdk': '2.3.2', esbuild: '0.28.2' },
+    devDependencies: { '@openchamber/sdk': '2.7.2', esbuild: '0.28.2' },
     openchamber: {
       apiVersion: 1,
-      engines: { openchamber: '>=2.3.2' },
+      engines: { openchamber: '>=2.7.2' },
       contributes: {
         panel: {
           id: 'fixture-panel',
@@ -61,7 +61,7 @@ function fakeServiceBundle() {
 
 const notices = `# Third-party notices
 
-## @openchamber/sdk 2.3.2
+## @openchamber/sdk 2.7.2
 MIT License
 Copyright (c) 2025 Bohdan Triapitsyn
 
@@ -86,6 +86,7 @@ async function createFixture({ service = true, decoys = true } = {}) {
     'integrations/openchamber/hud/main.js': fakeBundle(),
     'integrations/openchamber/hud/styles.css': 'body { margin: 0; }\n',
     'integrations/openchamber/service/main.js': fakeServiceBundle(),
+    'integrations/openchamber/service/selection-popup.vbs': "' fixture\n",
   };
   if (service) {
     // service is included in files above; no-op keeps fixture shape explicit.
@@ -193,6 +194,7 @@ test('complete fixture builds a deterministic whitelist zip with a sanitized man
       'integrations/openchamber/hud/main.js',
       'integrations/openchamber/hud/styles.css',
       'integrations/openchamber/service/main.js',
+      'integrations/openchamber/service/selection-popup.vbs',
       'package.json',
     ].sort(),
   );

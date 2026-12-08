@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { requestedGuestCapabilities } from '@openchamber/sdk';
+import { requestedGuestCapabilities, resolvePageMobile } from '@openchamber/sdk';
 import { parseManifestJson } from '@openchamber/sdk/schemas';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
@@ -40,12 +40,13 @@ test('root package is an installable OpenChamber apiVersion 1 extension', async 
   }]);
   assert.deepEqual(manifest.contributes.capabilities, ['prompt', 'sessions']);
   assert.equal(manifest.contributes.page, true);
+  assert.equal(resolvePageMobile(manifest.contributes), true);
   assert.equal(
     manifest.contributes.service.entry,
     'integrations/openchamber/service/main.js',
   );
   assert.equal(manifest.contributes.service.runtime, 'host');
-  assert.equal(manifest.contributes.service.permissions, undefined);
+  assert.deepEqual(manifest.contributes.service.permissions, {exec:['wscript.exe']});
   assert.equal(manifest.contributes.service.provides, undefined);
   assert.equal(manifest.contributes.service.surface, undefined);
   assert.equal('capabilities' in manifest.contributes, true);
@@ -58,7 +59,7 @@ test('manifest requests prompt, session navigation and local service capabilitie
   const parsed = JSON.parse(await readFile(packagePath, 'utf8'));
   assert.deepEqual(
     requestedGuestCapabilities(parsed.openchamber.contributes),
-    ['prompt', 'sessions', 'service'],
+    ['prompt', 'sessions', 'service', 'transcript', 'sessionControl'],
   );
   assert.match(parsed.devDependencies['@openchamber/sdk'], /^\d+\.\d+\.\d+/);
   assert.match(parsed.devDependencies.esbuild, /^\d+\.\d+\.\d+/);

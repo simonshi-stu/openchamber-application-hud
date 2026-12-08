@@ -23,6 +23,18 @@
 * {
   box-sizing: border-box;
 }
+.batch .card { display:grid; gap:.65rem; min-width:0; margin-bottom:.8rem }
+.batch label:not(.check-row) {display:grid; gap:.25rem; min-width:0}
+.batch .native-input,.batch .native-select {max-width:100%}
+.batch .batch-pool {display:flex;flex-wrap:wrap; gap:.35rem 1rem; max-height:14rem;overflow:auto}
+.batch .card > button,.batch details button {justify-self:start}
+.batch details summary {cursor:pointer;font-weight:600}
+.batch .worker {display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;margin:.3rem 0}
+.batch .worker select {min-width:8rem;max-width:100%;flex:1}
+.batch .worker input {flex:1;min-width:8rem}
+.batch #batch-progress,.batch #batch-results {overflow-wrap:anywhere; display:grid; gap:.45rem}
+.batch #batch-results details {border-top:1px solid var(--ac-border);padding-top:.4rem}
+.batch #batch-note:not(:empty) {position:sticky;bottom:0;background:var(--ac-elevated);padding:.55rem;border-left:3px solid var(--ac-primary)}
 
 html,
 body {
@@ -1375,6 +1387,26 @@ textarea.native-input {
     max-width: 46vw;
   }
 }
+
+.session-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+  gap: 12px;
+}
+
+.session-monitor {
+  min-width: 0;
+  padding: 12px;
+  background: var(--oc-muted-surface, rgba(127, 127, 127, 0.06));
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.session-monitor h3 { margin-top: 0; }
+.session-monitor small { display: block; margin-top: 8px; }
+.session-job, .session-reply { white-space: pre-wrap; overflow-wrap: anywhere; }
+.session-job { padding-block: 8px; border-bottom: 1px solid var(--oc-border, rgba(127, 127, 127, 0.2)); }
+.session-reply { max-height: 420px; overflow: auto; font-size: .9em; }
 
 @media (max-width: 520px) {
   .app-header {

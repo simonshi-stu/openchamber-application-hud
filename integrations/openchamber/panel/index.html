@@ -3,14 +3,14 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Application Copilot · 投递任务池</title>
+    <title>简历投递任务流</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
     <div id="boot" class="boot">
       <div class="boot-card">
         <div class="brand-mark" aria-hidden="true">AC</div>
-        <h1>投递任务池</h1>
+        <h1>简历投递任务流</h1>
         <p id="boot-message">正在连接 OpenChamber…</p>
         <p class="boot-hint">任务与资料只通过当前项目的本地服务读取，不使用模拟数据。</p>
       </div>
@@ -21,8 +21,10 @@
         <div class="brand">
           <div class="brand-mark" aria-hidden="true">AC</div>
           <div class="brand-text">
-            <h1>投递任务池</h1>
+            <h1>简历投递任务流</h1>
             <p id="project-label" class="muted">项目未加载</p>
+            <label for="scope-picker" class="muted small">公司池所在项目（记住选择）</label>
+            <select id="scope-picker" class="native-select" aria-label="公司池所属项目"><option value="">跟随当前项目 · 切换公司池</option></select>
           </div>
         </div>
         <div class="header-actions">
@@ -38,10 +40,57 @@
       <div id="global-banner" class="banner" role="status" aria-live="polite" hidden></div>
 
       <main class="app-main">
+        <section id="view-batch" class="app-view batch" aria-label="并行办理">
+          <section class="card">
+            <h2>待投递公司池</h2>
+            <p class="muted">勾选本批公司。每家公司只交给一个会话，已有投递记录和在办公司不重复分派。</p>
+            <details><summary>批量加入公司</summary>
+              <label>公司名称，每行一家<textarea id="batch-names" class="native-input" rows="4"></textarea></label>
+              <button id="batch-add" class="btn outline" type="button">加入公司池</button>
+            </details>
+            <label class="check-row"><input id="batch-all" type="checkbox">全选待投递公司</label>
+            <div id="batch-pool" class="batch-pool"></div>
+          </section>
+          <section class="card">
+            <h2>并行会话</h2>
+            <p class="muted">官网和智联一起查。广州、深圳优先，其次上海、北京，其余城市也回报。每档按实际可投数量排序。</p>
+            <div class="form-actions">
+              <label>会话数 <select id="batch-count" class="native-select"></select></label>
+              <label>新会话模型 <select id="batch-mode" class="native-select"><option value="same">统一模型</option><option value="different">分别设置</option></select></label>
+              <button id="batch-list" class="btn ghost" type="button">读取已有会话</button>
+            </div>
+            <label id="batch-shared-label">统一模型 ID <input id="batch-shared" class="native-input" list="batch-models" placeholder="provider/model，留空用宿主默认"></label>
+            <datalist id="batch-models"></datalist>
+            <div id="batch-workers"></div>
+            <label>新会话工作目录（默认使用公司池项目）<input id="batch-directory" class="native-input" placeholder="含当前投递流程和资料的本地项目目录"></label>
+            <label>资料位置与岗位要求（可选）<textarea id="batch-context" class="native-input" maxlength="1200" rows="2" placeholder="例如：已确认资料和投递台账的本地路径、招聘批次、岗位方向。勿粘贴证件或密钥。"></textarea></label>
+            <p class="muted small">打开网页，未登录时请你登录。筛岗结果通过 Windows 弹窗提醒；你选岗后直接填写，保留表单等你复核并提交。收到本次成功回执或你的已投确认后继续下一家。已有会话沿用各自模型。</p>
+            <button id="batch-start" class="btn primary" type="button">开始并行办理</button>
+            <p id="batch-start-reason" class="muted small" role="status"></p>
+            <label class="check-row"><input id="batch-autoreturn" type="checkbox">本批收齐后，将汇总发回当前会话（会话空闲时发送）</label>
+          </section>
+          <section id="batch-dashboard" class="card">
+            <h2>多会话总览与结果</h2>
+            <p class="muted small">逐家接收回报，不等待整批结束。已接入会话只读同步，不重复发送任务；会话结束不等于已投递。</p>
+            <div class="form-actions">
+              <select id="batch-history" class="native-select" aria-label="选择批次"><option value="">当前批次</option></select>
+              <button id="batch-refresh" class="btn ghost" type="button">刷新进度</button>
+              <button id="batch-watch" class="btn outline" type="button" hidden>延长后台同步 2 小时</button>
+              <button id="batch-remind" class="btn outline" type="button" hidden>弹窗显示当前结果</button>
+              <button id="batch-copy" class="btn outline" type="button">复制汇总</button>
+              <button id="batch-return" class="btn outline" type="button">把汇总放入当前聊天框</button>
+            </div>
+            <p id="batch-monitor-status" class="muted small" role="status"></p>
+            <div id="batch-progress"></div><div id="batch-results"></div>
+            <div id="batch-end"><label class="check-row"><input id="batch-confirm" type="checkbox">我已核对会话及保留页面，可以结束这批，不自动重试。</label>
+              <button id="batch-finish" class="btn outline" type="button">归档本批</button></div>
+          </section>
+          <p id="batch-note" role="status" aria-live="polite"></p>
+        </section>
         <section id="view-pool" class="app-view" aria-labelledby="pool-heading">
           <div class="view-head">
             <div>
-              <h2 id="pool-heading">任务池</h2>
+              <h2 id="pool-heading">公司明细与顺序办理</h2>
               <p class="muted">
                 先入队，再由本人开始。入队、检索和保存草稿都不等于登录、提交或官网核验。
               </p>

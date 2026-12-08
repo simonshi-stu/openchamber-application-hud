@@ -1,6 +1,6 @@
-# OpenChamber Application HUD
+# Resume Application Workflow (简历投递任务流)
 
-A standalone Windows HUD and OpenChamber extension bridge for the local Application Copilot queue. **The standalone Windows HUD is the primary UI; OpenChamber provides session interaction and message delivery.**
+An OpenChamber company pool and parallel application workflow with a standalone Windows HUD for the original sequential queue.
 
 [中文](README.md) · [English](README.en.md)
 
@@ -8,8 +8,16 @@ A standalone Windows HUD and OpenChamber extension bridge for the local Applicat
 
 - **Windows HUD:** uses `mshta.exe` and a service bound only to `127.0.0.1` to show queue progress, the active company, start/pause/resume controls, and priority changes. OpenChamber can stay minimized.
 - **OpenChamber extension:** provides the task-pool panel and a closable HUD dialog. Messages from the standalone HUD enter a private project inbox and are forwarded by the extension HUD to an explicitly targeted existing session.
-- **Session interaction:** the extension uses the OpenChamber SDK's `host.openSession()` and `host.prompt({ send: true })`. It opens and sends to existing sessions only; it never creates a session.
+- **Batch dispatch:** explicitly start 1–10 new or idle existing sessions. New sessions accept a common model ID or individual IDs; existing ones keep their own models. The panel collects batch-specific reports and ranks eligible jobs by location tier and remaining quota. Browser work depends on the selected sessions' authorized tools.
 - **Workflow core:** Application Copilot supplies the local state machine, sequential company queue, role records, issue queue, and verbatim reuse of confirmed text.
+
+### Multi-session overview (0.6.3)
+
+Failed or uncertain dispatch slots can be bound to existing sessions in read-only mode without resending work. Each card shows activity, fit/stretch/unknown/rejected jobs, login needs, next steps, and the original reply. Results arrive independently; transient errors preserve the previous snapshot, and an idle session never implies a submitted application.
+
+Binding starts a bounded two-hour background collector, which continues with the panel closed. After a service restart, opening the panel restores the remaining window. Users can extend it or explicitly replay the current Windows summary. Notifications are deduplicated; process launch does not prove desktop display. Bound sessions remain read-only in this mode: continue application work in the original session, without automatic filling, submission, or company advancement.
+
+Structured replies use `application-session-report.v1` and the current `companyId`; see `integrations/openchamber/session-overview.js`. Unstructured replies remain visible without inferred classifications. New reply text invalidates older curated summaries. Snapshots stay in the project's private batch record and are excluded from published packages.
 
 The native host for this project is **OpenChamber**, not a native OpenCode plugin or a generic Harness plugin. OpenCode and other clients can reuse only the limited preparation tools exposed through an explicitly configured local MCP server or adapter.
 
@@ -49,14 +57,14 @@ npm run standalone:hud -- --project E:\path\to\project --session ses_...
 
 ### 2. Install the OpenChamber extension
 
-The extension targets OpenChamber **2.3.2 or newer**:
+The extension targets OpenChamber **2.7.2 or newer**:
 
 1. Run `npm run package:openchamber`, or download the ZIP from the [Latest Release](https://github.com/simonshi-stu/openchamber-application-hud/releases/latest).
 2. In OpenChamber, open **Settings → Extensions** and add the ZIP or the repository root.
-3. Review and approve the `prompt`, `sessions`, and local-service permissions.
-4. Open **投递任务池 / Application queue**. To use the session HUD, choose **投递 HUD** from **Session actions** in the current session header.
+3. Review the service and session permissions, including `sessionControl` for dispatch and `transcript` for collecting assigned sessions' replies.
+4. Open **简历投递任务流** in the application project. To use the legacy session HUD, choose **投递 HUD** from **Session actions**.
 
-The `sessions` grant is used only to open an existing explicitly targeted session for standalone-HUD delivery; it never creates a session. Closing the HUD does not close the session.
+The legacy HUD still uses existing sessions only. Closing the HUD does not close a session.
 
 ### 3. Build from source
 

@@ -1,18 +1,21 @@
 {
   "name": "application-copilot",
-  "version": "0.5.1",
+  "version": "0.6.3",
   "description": "Standalone Windows HUD and OpenChamber extension bridge for Application Copilot.",
   "private": true,
   "type": "module",
   "license": "MIT",
   "openchamber": {
     "apiVersion": 1,
-    "engines": { "openchamber": ">=2.3.2" },
+    "engines": {
+      "openchamber": ">=2.7.2"
+    },
     "contributes": {
       "panel": {
         "id": "application-copilot",
-        "name": "投递任务池",
+        "name": "简历投递任务流",
         "icon": "briefcase-line",
+        "mobile": true,
         "entry": "integrations/openchamber/panel/index.html"
       },
       "attach": {
@@ -28,11 +31,16 @@
           "mode": "open"
         }
       ],
-      "capabilities": ["prompt", "sessions"],
+      "capabilities": [
+        "prompt",
+        "sessions"
+      ],
       "page": true,
+      "sessionControl": { "content": true },
       "service": {
         "entry": "integrations/openchamber/service/main.js",
-        "runtime": "host"
+        "runtime": "host",
+        "permissions": { "exec": ["wscript.exe"] }
       }
     }
   },
@@ -43,13 +51,17 @@
     "mcp": "node mcp/server.mjs",
     "build:openchamber": "node scripts/build-openchamber.mjs",
     "package:openchamber": "node scripts/build-openchamber.mjs && node scripts/package-openchamber.mjs",
+    "trial:hud-04": "node scripts/hud-04-virtual.mjs",
+    "trial:hud-05": "node scripts/hud-05-interactive.mjs",
     "trial:hud-06": "node scripts/hud-06-local-ledger.mjs",
     "standalone:hud": "node scripts/standalone-hud.mjs",
     "check:publication": "node scripts/check-publication.mjs"
   },
   "devDependencies": {
-    "@openchamber/sdk": "2.3.2",
+    "@openchamber/sdk": "2.7.2",
     "esbuild": "0.28.2"
   },
-  "engines": { "node": ">=22" }
+  "engines": {
+    "node": ">=22"
+  }
 }
