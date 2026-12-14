@@ -4,7 +4,7 @@ This file ships with the Application Copilot OpenChamber extension package.
 The extension panel bundle includes the following third-party software. The
 full license texts are reproduced below; attribution is not limited to a name.
 
-## @openchamber/sdk 2.3.2
+## @openchamber/sdk 2.7.2
 
 Used by `integrations/openchamber/panel/main.js` for `connectHost` and the
 optional guest UI kit. Source: https://github.com/openchamber/openchamber

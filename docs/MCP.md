@@ -31,7 +31,7 @@ node mcp/server.mjs
     "servers": {
       "application-copilot": {
         "type": "local",
-        "command": ["node", "E:/Projects/简历投递流程化/mcp/server.mjs"]
+        "command": ["node", "<仓库目录>/mcp/server.mjs"]
       }
     }
   }

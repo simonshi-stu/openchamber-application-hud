@@ -15,6 +15,7 @@ import {
   buildCommandRequest,
   buildSessionInboxAckRequest,
   buildSessionInboxRequest,
+  buildSessionInboxStateRequest,
   buildStateRequest,
   countUnresolvedIssues,
   describeCompanyApplication,
@@ -26,6 +27,7 @@ import {
   parseCommandResponse,
   parseSessionInboxAckResponse,
   parseSessionInboxResponse,
+  parseSessionInboxStateResponse,
   parseStateResponse,
   statusMeta,
 } from './contract.js';
@@ -106,6 +108,14 @@ test('session inbox requests preserve message text and validate acknowledgements
     directory: 'E:/demo/project',
     messageIds: ['message-1'],
   });
+  const state = buildSessionInboxStateRequest('E:/demo/project', ['message-1'], 'needs_review');
+  assert.equal(state.method, 'POST');
+  assert.equal(state.path, '/api/session-inbox/state');
+  assert.deepEqual(JSON.parse(state.body), {
+    directory: 'E:/demo/project',
+    messageIds: ['message-1'],
+    state: 'needs_review',
+  });
   assert.throws(
     () => buildSessionInboxAckRequest('E:/demo/project', ['message-1', 'message-1']),
     error => error.code === 'INVALID_SESSION_MESSAGE_IDS',
@@ -124,9 +134,33 @@ test('session inbox requests preserve message text and validate acknowledgements
   });
   assert.deepEqual(response.messages[0].text, '  保留原文  ');
   assert.equal(response.messages[0].targetSessionId, 'ses_virtual_test');
+  assert.equal(response.messages[0].deliveryState, 'pending');
+  assert.equal(
+    parseSessionInboxResponse({
+      status: 200,
+      body: JSON.stringify({
+        ok: true,
+        messages: [{
+          id: 'message-2',
+          text: '虚构消息',
+          createdAt: '2026-10-28T00:00:00.000Z',
+          deliveryState: 'needs_review',
+        }],
+      }),
+    }).messages[0].deliveryState,
+    'needs_review',
+  );
   assert.deepEqual(
     parseSessionInboxAckResponse({ status: 200, body: JSON.stringify({ ok: true, acknowledged: 1 }) }),
     { acknowledged: 1 },
+  );
+  assert.deepEqual(
+    parseSessionInboxStateResponse({ status: 200, body: JSON.stringify({ ok: true, updated: 1 }) }),
+    { updated: 1 },
+  );
+  assert.throws(
+    () => buildSessionInboxStateRequest('E:/demo/project', ['message-1'], 'unknown'),
+    error => error.code === 'INVALID_SESSION_DELIVERY_STATE',
   );
 });
 
@@ -204,6 +238,92 @@ test('reportSubmitted requires an explicit human confirmation and is not a submi
   assert.equal(payload.command, 'user.reportSubmitted');
   assert.equal(payload.input.confirmedByUser, true);
   assert.ok(!payload.command.includes('submit'));
+});
+
+test('application ledger actions preserve the current binding and evidence gates', () => {
+  const binding = {
+    schemaVersion: 'application-copilot.application-binding.v1',
+    applicationId: 'application_fixture',
+    applicationKey: 'fixture-company\u0000fixture-batch\u0000fixture-job',
+    companyId: 'fixture-company',
+    positionId: 'fixture-position',
+    officialId: 'FIXTURE-JOB',
+    materialDigest: 'a'.repeat(64),
+    planDigest: 'b'.repeat(64),
+    sourceVersion: 'fixture-source-v1',
+    profileRevision: 3,
+    coreRevision: 8,
+    ledgerRevision: 2,
+  };
+  const report = buildCommandPayload({
+    directory: 'E:/demo',
+    command: COMMAND.recordApplicationSubmission,
+    input: {
+      applicationId: 'application_fixture',
+      binding,
+      expectedLedgerRevision: 2,
+      eventId: 'fixture-report-1',
+      reference: '  保留本人备注  ',
+      confirmedByUser: true,
+    },
+  });
+  assert.deepEqual(report.input.binding, binding);
+  assert.equal(report.input.expectedLedgerRevision, 2);
+  assert.equal(report.input.reference, '  保留本人备注  ');
+  assert.throws(
+    () => buildCommandPayload({
+      directory: 'E:/demo',
+      command: COMMAND.recordApplicationUnknown,
+      input: {
+        applicationId: 'application_fixture',
+        binding,
+        expectedLedgerRevision: 2,
+        eventId: 'fixture-unknown-1',
+        blockReason: '虚构阻塞',
+        confirmedByUser: false,
+      },
+    }),
+    (error) => error.code === 'CONFIRMATION_REQUIRED',
+  );
+  const verification = buildCommandPayload({
+    directory: 'E:/demo',
+    command: COMMAND.recordApplicationVerification,
+    input: {
+      applicationId: 'application_fixture',
+      binding,
+      expectedLedgerRevision: 2,
+      eventId: 'fixture-verify-1',
+      evidence: {
+        kind: 'official_receipt',
+        trustedOfficialObservation: true,
+        acknowledged: true,
+        sourceUrl: 'https://example.invalid/fixture/receipt',
+        ackId: 'FIXTURE-ACK',
+        evidenceText: '虚构回执',
+        sourceVersion: 'fixture-source-v1',
+        synthetic: true,
+      },
+      confirmedByUser: true,
+    },
+  });
+  assert.equal(verification.input.evidence.synthetic, true);
+  const state = normalizeState({
+    ledger: {
+      storage: 'ready',
+      revision: 2,
+      applications: [{
+        applicationId: 'application_fixture',
+        companyId: 'fixture-company',
+        positionId: 'fixture-position',
+        status: 'prepared_waiting_human_submit',
+        currentBinding: binding,
+      }],
+      actions: { recordSubmissionReport: true },
+    },
+  });
+  assert.equal(state.ledger.storage, 'ready');
+  assert.equal(state.ledger.application.currentBinding.planDigest, 'b'.repeat(64));
+  assert.equal(state.ledger.actions.recordSubmissionReport, true);
 });
 
 test('issue resolution is per item: answer, defer or explicit resolve', () => {
