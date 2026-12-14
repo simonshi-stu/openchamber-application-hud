@@ -59,7 +59,14 @@ test('CDP error、超时和 pipe 关闭都转成明确错误', async () => {
   fromBrowser.write(Buffer.from(`${JSON.stringify({ id: message.id, error: { code: -32000, message: 'fixture error' } })}\0`, 'utf8'));
   await assert.rejects(pendingError, (error) => error instanceof CdpError && error.code === -32000 && error.message === 'fixture error');
 
-  await assert.rejects(cdp.send('Never.responds', {}), (error) => error instanceof CdpError && error.code === 'CDP_TIMEOUT');
+  // cdp.js unref()s its timeout timers; keep the event loop alive so the
+  // Node 22 test runner does not cancel this test while waiting for CDP_TIMEOUT.
+  const keepAlive = setInterval(() => {}, 1000);
+  try {
+    await assert.rejects(cdp.send('Never.responds', {}), (error) => error instanceof CdpError && error.code === 'CDP_TIMEOUT');
+  } finally {
+    clearInterval(keepAlive);
+  }
 
   const pendingClose = cdp.send('Pending.close', {});
   transport.close('fixture close');
